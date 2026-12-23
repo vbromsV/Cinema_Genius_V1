@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CineCascade movie discovery</title>
+<meta name="claude:search" content="A movie and series discovery app. Pick a vibe, swipe sideways through posters, and swipe up to dive into similar titles, row after row. Dark cinema look with three stacked poster carousels, format and genre filters, and an IMDb info card. Also: film recommender, what to watch, movie browser.">
+<style>
+:root{color-scheme:dark;--bg:#0b0b0f;--panel:#131317;--high:#1c1c23;--line:#ffffff26;--ink:#f2f2f5;--ink2:#b0b0bc;--mute:#8a8a96;--imdb:#f5c518;--accent:#8a7bff}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--imdb);outline-offset:2px}
+[hidden]{display:none!important}
+#app{height:100%;display:flex;flex-direction:column;position:relative}
+#glow{position:absolute;inset:0;background:radial-gradient(90% 45% at 50% 45%,var(--accent),transparent 75%);opacity:.2;pointer-events:none}
+header{position:relative;z-index:5;display:flex;align-items:center;gap:8px;padding:8px 16px}
+h1{font-size:18px;margin:0 auto 0 0;white-space:nowrap}
+.pill{min-height:44px;display:flex;align-items:center}
+.pill span{border:1px solid var(--line);background:var(--panel);border-radius:99px;padding:6px 13px;font-size:14px;white-space:nowrap;max-width:36vw;overflow:hidden;text-overflow:ellipsis}
+.pill.on span{border-color:var(--imdb);color:var(--imdb)}
+.pill[aria-expanded=true] span{background:var(--high)}
+#curtain{position:absolute;z-index:4;left:0;right:0;top:0;padding:68px 16px 12px;background:#131317f7;border-bottom:1px solid var(--line);border-radius:0 0 22px 22px;transform:translateY(-105%);visibility:hidden;transition:transform .32s cubic-bezier(.2,.8,.2,1),visibility .32s;max-height:85%;overflow-y:auto}
+#curtain.open{transform:none;visibility:visible}
+#curtain h2{font-size:15px;margin:0 0 6px}
+#chips{display:flex;flex-wrap:wrap;gap:0 8px}
+.chip{min-height:44px}
+.chip span{display:block;border:1px solid var(--line);border-radius:99px;padding:6px 14px;font-size:14px}
+.chip[aria-pressed=true] span{background:var(--imdb);border-color:var(--imdb);color:#111;font-weight:600}
+.foot{display:flex;justify-content:space-between;align-items:center;gap:16px;color:var(--ink2);font-size:14px}
+.foot button{min-height:44px;color:var(--imdb);font-weight:700;padding:0 8px}
+#stage{flex:1;position:relative;overflow:hidden;touch-action:pan-x;user-select:none;-webkit-user-select:none}
+.row{position:absolute;left:0;right:0;top:0;will-change:transform,opacity}
+.row.in{animation:in .28s .04s both}.row.out{animation:out .16s both;pointer-events:none}
+@keyframes in{from{opacity:0}}@keyframes out{to{opacity:0}}
+.head{display:block;width:100%;height:24px;padding:0 20px;text-align:left;font-size:13px;font-weight:600;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row[data-role="0"] .head{color:var(--ink)}
+.track{display:flex;touch-action:pan-x;align-items:center;gap:var(--g);padding:0 var(--p);overflow-x:hidden;height:calc(var(--h)*1.05 + 10px);scrollbar-width:none}
+.track::-webkit-scrollbar{display:none}
+.row[data-role="0"].still .track{overflow-x:auto;scroll-snap-type:x mandatory}
+.card{flex:none;position:relative;width:var(--w);height:var(--h);border-radius:var(--r);overflow:hidden;background:var(--high);scroll-snap-align:center;text-align:left;box-shadow:inset 0 0 0 1px var(--line)}
+.card::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px var(--line);transition:box-shadow .2s}
+.row[data-role="0"] .card.sel::after{box-shadow:inset 0 0 0 2.5px var(--accent)}
+.row[data-role="-1"] .card.sel::after{box-shadow:inset 0 0 0 2px #fffc}
+.row[data-role="-1"] .card{filter:grayscale(1)}
+.row[data-role="-1"] .card:not(.sel){opacity:.55}
+.card img{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none}
+.card .fb{position:absolute;inset:0;display:grid;place-items:center;text-align:center;font-weight:700;font-size:13px;padding:6px}
+.emo{position:absolute;inset:0;display:grid;place-items:center;font-size:calc(var(--w)*.34)}
+.cap{position:absolute;inset:auto 0 0;padding:22px 9px 9px;background:linear-gradient(transparent,#000000e6);opacity:var(--d);font-size:13px;line-height:1.2}
+.cap b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cap i{font-style:normal;color:#ffffffb8}
+.tag{position:absolute;top:5px;right:5px;background:#000c;color:var(--imdb);border-radius:6px;padding:1px 6px;font-size:12px;font-weight:700;opacity:var(--b)}
+.ai{right:auto;left:5px;color:#fff;background:#6c4dffd9}
+.step{position:absolute;z-index:3;width:44px;height:44px;border-radius:50%;background:#131317d9;border:1px solid var(--line);font-size:20px;display:none}
+@media(hover:hover) and (min-width:600px){.step{display:block}#prev{left:16px}#next{right:16px}}
+#panel{position:relative;flex:none;height:150px;margin:0 12px max(12px,env(safe-area-inset-bottom));align-self:center;width:calc(100% - 24px);max-width:760px;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:12px;display:flex;gap:12px;align-items:center;overflow:hidden}
+#panel>img,#panel>.big{flex:none;width:80px;height:120px;border-radius:8px;object-fit:cover}
+#panel>.big{display:grid;place-items:center;font-size:38px}
+#panel p{margin:2px 0 0;font-size:13px;line-height:1.35;color:var(--ink2)}
+#panel h2{font-size:16px;line-height:1.25;margin:0}
+.one{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#panel .why{color:color-mix(in srgb,var(--accent) 60%,white);font-weight:600}
+#panel a{color:inherit;text-decoration:none}
+#panel a b{background:var(--imdb);color:#000;border-radius:4px;padding:1px 5px;font-size:12px}
+#panel a strong{color:var(--imdb)}
+#msg{position:absolute;inset:0;display:grid;place-content:center;text-align:center;padding:24px;color:var(--ink2)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="glow"></div>
+  <header>
+    <h1>CineCascade</h1>
+    <button class="pill" id="fmt" aria-expanded="false" aria-controls="curtain"><span>Format</span></button>
+    <button class="pill" id="gen" aria-expanded="false" aria-controls="curtain"><span>Genres</span></button>
+  </header>
+  <section id="curtain" aria-label="Filters">
+    <h2></h2><div id="chips"></div>
+    <div class="foot"><span id="count"></span><span><button id="clear">Clear</button><button id="done">Done</button></span></div>
+  </section>
+  <main id="stage" aria-label="Poster carousels">
+    <div id="msg">Loading the film library</div>
+    <button class="step" id="prev" aria-label="Previous title" hidden>‹</button>
+    <button class="step" id="next" aria-label="Next title" hidden>›</button>
+  </main>
+  <section id="panel" aria-live="polite"></section>
+</div>
+<script src="vibes.js"></script>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

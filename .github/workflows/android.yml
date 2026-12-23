@@ -6,6 +6,7 @@ on:
     paths-ignore:
       - 'tools/library/**'
       - 'data/**'
+      - 'web/**'
       - '.github/workflows/library.yml'
   pull_request:
   workflow_dispatch:
