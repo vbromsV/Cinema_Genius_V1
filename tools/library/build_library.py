@@ -4,7 +4,7 @@ Runs in GitHub Actions, resumes where the last run stopped, and stays inside the
 Posters go to POSTER_DIR, which is never committed. Keys come from the environment only and are
 never printed (the OMDb key is part of the URL, so request errors are logged by type alone).
 """
-import json, os, re, sys, time, unicodedata
+import datetime, json, os, re, sys, time, unicodedata
 import urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -14,9 +14,16 @@ OUT = os.path.join(ROOT, "data/library.json")
 POSTER_DIR = os.environ.get("POSTER_DIR", "posters")
 OMDB_KEY = os.environ.get("OMDB_API_KEY", "")
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
-OMDB_BUDGET = int(os.environ.get("OMDB_BUDGET") or 650)  # free tier is 1000/day, shared with the app
+OMDB_BUDGET = int(os.environ.get("OMDB_BUDGET") or 650)  # per UTC day; free tier is 1000/day, shared with the app
 TARGET = int(os.environ.get("TARGET_TITLES") or 1000)
 BATCH, PER_TITLE = 12, 8
+# Starting titles that OMDb's title lookup misses; the year and type are still checked.
+KNOWN_IDS = {
+    "Ex Machina": "tt0470752", "Gosford Park": "tt0280707", "Se7en": "tt0114369", "Paddington 2": "tt4468740",
+    "Star Wars: A New Hope": "tt0076759", "Star Wars: The Empire Strikes Back": "tt0080684",
+    "Agatha Christie's Poirot": "tt0094525", "Snatch": "tt0208092", "The Witch": "tt4263482",
+    "Schindler's List": "tt0108052", "Hidden Figures": "tt4846340", "1917": "tt8579674",
+}
 MODELS = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
 
 
@@ -44,14 +51,17 @@ def key(t):
 
 
 class Omdb:
-    def __init__(self):
-        self.used, self.stopped = 0, False
+    def __init__(self, usage):
+        self.usage, self.stopped = usage, False
+        today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+        if usage.get("day") != today:
+            usage.update(day=today, count=0)
 
     def get(self, **params):
-        if self.used >= OMDB_BUDGET or self.stopped:
+        if self.usage["count"] >= OMDB_BUDGET or self.stopped:
             self.stopped = True
             return None
-        self.used += 1
+        self.usage["count"] += 1
         url = "https://www.omdbapi.com/?" + urllib.parse.urlencode({**params, "apikey": OMDB_KEY})
         for attempt in range(3):
             try:
@@ -68,16 +78,27 @@ class Omdb:
         self.stopped = True
         return None
 
-    def find(self, t):
+    def find(self, t, known_id=None):
         """Returns (record, answered). `answered` is False when OMDb could not be asked."""
-        for params in (dict(y=t["year"]), {}):
-            d = self.get(t=t["title"], type=t["type"], plot="short", **params)
+        known_id = known_id or KNOWN_IDS.get(t["title"])
+        tries = [dict(i=known_id)] if known_id else [
+            dict(t=t["title"], type=t["type"], y=t["year"]), dict(t=t["title"], type=t["type"])]
+        why = "not found"
+        for params in tries:
+            d = self.get(plot="short", **params)
             if d is None:
                 return None, False
-            if d.get("Response") == "True":
-                year = re.match(r"\d{4}", d.get("Year", ""))
-                if year and abs(int(year[0]) - t["year"]) <= 2:
-                    return record(d), True
+            if d.get("Response") != "True":
+                why = d.get("Error", why)
+                continue
+            year = re.match(r"\d{4}", d.get("Year", ""))
+            if not year or abs(int(year[0]) - t["year"]) > 2 or d.get("Type") != t["type"]:
+                why = f"got {d.get('Title')} ({d.get('Year')}, {d.get('Type')})"
+            elif d.get("Poster", "N/A") == "N/A":
+                why = "no poster"
+            else:
+                return record(d), True
+        print(f"Skipped {t['title']} ({t['year']}): {why}")
         return None, True
 
 
@@ -135,10 +156,10 @@ class Gemini:
 
 def save(lib):
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    lib["titles"] = dict(sorted(lib["titles"].items()))
-    lib["links"] = dict(sorted(lib["links"].items()))
+    # Sort a copy: main() keeps references to the live dicts.
+    ordered = {k: dict(sorted(v.items())) for k, v in lib.items()}
     with open(OUT, "w", encoding="utf-8") as f:
-        json.dump(lib, f, ensure_ascii=False, indent=0)
+        json.dump(ordered, f, ensure_ascii=False, indent=0)
 
 
 def poster(t):
@@ -166,69 +187,76 @@ def poster(t):
 def main():
     if not OMDB_KEY:
         sys.exit("OMDB_API_KEY is missing")
-    lib = {"titles": {}, "links": {}, "lookup": {}}
-    if os.path.exists(OUT):
-        lib = json.load(open(OUT, encoding="utf-8"))
-    titles, links, lookup = lib["titles"], lib["links"], lib["lookup"]
-    omdb = Omdb()
+    lib = json.load(open(OUT, encoding="utf-8")) if os.path.exists(OUT) else {}
+    # picks: Gemini's raw answers. links: the picks that OMDb confirmed. lookup: title -> IMDb id, "" = skip.
+    for part in ("titles", "picks", "links", "lookup", "usage"):
+        lib.setdefault(part, {})
+    titles, picks, links, lookup = lib["titles"], lib["picks"], lib["links"], lib["lookup"]
+    omdb = Omdb(lib["usage"])
 
     def resolve(t):
-        """Title -> IMDb id. Misses are remembered as "" so they are never asked for twice."""
+        """Title -> IMDb id, "" for a title to skip, None when OMDb cannot be asked right now."""
         k = key(t)
-        if k not in lookup:
-            if len(titles) >= TARGET and "theme" not in t:
-                return ""
-            rec, answered = omdb.find(t)
-            if not answered:
-                return None
-            lookup[k] = rec["id"] if rec and rec["posterUrl"] else ""
-            if lookup[k]:
-                titles.setdefault(rec["id"], rec)
+        known = lookup.get(k)
+        if known == "" or known in titles:
+            return known
+        if len(titles) >= TARGET and "theme" not in t:
+            return ""
+        rec, answered = omdb.find(t, known)
+        if not answered:
+            return None
+        lookup[k] = rec["id"] if rec else ""
+        if rec:
+            titles.setdefault(rec["id"], rec)
         return lookup[k]
 
-    wanted = seeds()
-    for t in wanted:
+    def link_all():
+        """Turns picks into links; picks that OMDb has not confirmed yet are left for a later run."""
+        for source, similar in list(picks.items()):
+            found = {}
+            for s in similar:
+                tid = resolve(s)
+                if tid and tid != source:
+                    found.setdefault(tid, s["why"])
+            links[source] = [{"id": i, "why": w} for i, w in found.items()]
+
+    for t in seeds():
         if tid := resolve(t):
             titles[tid].setdefault("themes", [])
             if t["theme"] not in titles[tid]["themes"]:
                 titles[tid]["themes"].append(t["theme"])
             titles[tid]["keywords"] = t["keywords"]
+    link_all()
     save(lib)
-    print(f"Seeds: {len(wanted)}, titles: {len(titles)}, OMDb requests: {omdb.used}")
-    print("Not on OMDb with a poster:", [t["title"] for t in wanted if lookup.get(key(t)) == ""])
+    print(f"Titles: {len(titles)}, OMDb requests today: {lib['usage']['count']}")
 
-    if GEMINI_KEY:
-        ai = Gemini()
-        while not omdb.stopped:
-            todo = sorted((t for t in titles.values() if t["id"] not in links), key=lambda t: "themes" not in t)[:BATCH]
-            if not todo:
-                break
-            answer = ai.similar(todo)
-            if answer is None:
-                print("Gemini free quota is used up or the key was refused; the next run continues here")
-                break
-            got = {a.get("id"): a.get("similar", []) for a in answer if isinstance(a, dict)}
-            for source in todo:
-                found, complete = [], True
-                for s in got.get(source["id"], []):
-                    tid = resolve(s)
-                    if tid is None:
-                        complete = False
-                        break
-                    if tid and tid != source["id"] and tid not in [x["id"] for x in found]:
-                        found.append({"id": tid, "why": s["why"]})
-                if complete:
-                    links[source["id"]] = found
-            save(lib)
-            print(f"Mapped {len(links)}/{len(titles)} titles, OMDb requests: {omdb.used}", flush=True)
-            time.sleep(7)
-    else:
+    ai = Gemini() if GEMINI_KEY else None
+    if not ai:
         print("GEMINI_API_KEY is missing: skipped the similarity map")
+    while ai:
+        todo = sorted((t for t in titles.values() if t["id"] not in picks), key=lambda t: "themes" not in t)[:BATCH]
+        if not todo:
+            break
+        answer = ai.similar(todo)
+        if answer is None:
+            print("Gemini free quota is used up or the key was refused; the next run continues here")
+            break
+        asked, before = {t["id"] for t in todo}, len(picks)
+        for a in answer:
+            if isinstance(a, dict) and a.get("id") in asked and a.get("similar"):
+                picks[a["id"]] = a["similar"]
+        if len(picks) == before:
+            print("Gemini's answer held none of the titles asked for; stopping")
+            break
+        link_all()
+        save(lib)
+        print(f"Asked for {len(picks)}/{len(titles)} titles, OMDb requests today: {lib['usage']['count']}", flush=True)
+        time.sleep(7)
 
     os.makedirs(POSTER_DIR, exist_ok=True)
     with ThreadPoolExecutor(6) as pool:
         ok = sum(pool.map(poster, list(titles.values())))
-    print(f"Done: {len(titles)} titles, {len(links)} mapped, {ok} posters")
+    print(f"Done: {len(titles)} titles, {sum(map(len, links.values()))} links, {ok} posters")
 
 
 if __name__ == "__main__":
