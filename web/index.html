@@ -45,7 +45,7 @@ h1{font-size:18px;margin:0 auto 0 0;white-space:nowrap}
 .row[data-role="-1"] .card{filter:grayscale(1)}
 .row[data-role="-1"] .card:not(.sel){opacity:.55}
 .card img{display:block;width:100%;height:100%;object-fit:cover;pointer-events:none}
-.card .fb{position:absolute;inset:0;display:grid;place-items:center;text-align:center;font-weight:700;font-size:13px;padding:6px}
+.card img:not([src]){visibility:hidden}
 .emo{position:absolute;inset:0;display:grid;place-items:center;font-size:calc(var(--w)*.34)}
 .cap{position:absolute;inset:auto 0 0;padding:22px 9px 9px;background:linear-gradient(transparent,#000000e6);opacity:var(--d);font-size:13px;line-height:1.2}
 .cap b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}

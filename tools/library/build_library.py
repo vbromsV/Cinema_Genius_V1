@@ -4,7 +4,7 @@ Runs in GitHub Actions, resumes where the last run stopped, and stays inside the
 Posters go to POSTER_DIR, which is never committed. Keys come from the environment only and are
 never printed (the OMDb key is part of the URL, so request errors are logged by type alone).
 """
-import datetime, json, os, re, sys, time, unicodedata
+import datetime, difflib, json, os, re, sys, time, unicodedata
 import urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -22,6 +22,10 @@ KNOWN_IDS = {
     "Ex Machina": "tt0470752", "Gosford Park": "tt0280707", "Se7en": "tt0114369", "Paddington 2": "tt4468740",
     "Star Wars: A New Hope": "tt0076759", "Star Wars: The Empire Strikes Back": "tt0080684",
     "Agatha Christie's Poirot": "tt0094525", "Snatch": "tt0208092", "The Witch": "tt4263482",
+    "28 Days Later": "tt0289043", "Children of Men": "tt0206634", "Enemy": "tt2316411", "Her": "tt1798709",
+    "Ghost in the Shell": "tt0113568", "Glass Onion: A Knives Out Mystery": "tt11564570", "Split": "tt4972582",
+    "It Follows": "tt3235888", "Mad Max 2: The Road Warrior": "tt0082694", "Memento": "tt0209144",
+    "Snowpiercer": "tt1706620", "Your Name": "tt5311514", "Insomnia": "tt0278504", "Talk to Me": "tt10638522",
     "Schindler's List": "tt0108052", "Hidden Figures": "tt4846340", "1917": "tt8579674",
 }
 MODELS = ["gemini-3.5-flash"]  # tried first; other flash models the key offers follow
@@ -48,6 +52,24 @@ def norm(title):
 
 def key(t):
     return f"{norm(t['title'])}|{t['year']}|{t['type']}"
+
+
+def same_film(wanted, found, votes):
+    """OMDb also answers with podcasts, trailers and near-names; those have few votes or another title."""
+    return votes >= 1000 and difflib.SequenceMatcher(None, norm(wanted), norm(found)).ratio() >= 0.85
+
+
+def drop_wrong(lib):
+    """Removes earlier wrong matches so they are looked up again."""
+    for k, i in list(lib["lookup"].items()):
+        t = lib["titles"].get(i)
+        if t and i not in KNOWN_IDS.values() and not same_film(k.split("|")[0], t["title"], t["votes"]):
+            del lib["lookup"][k]
+            lib["titles"].pop(i)
+            lib["picks"].pop(i, None)
+            lib["links"].pop(i, None)
+    for i, similar in lib["links"].items():
+        lib["links"][i] = [x for x in similar if x["id"] in lib["titles"]]
 
 
 class Omdb:
@@ -94,6 +116,8 @@ class Omdb:
             year = re.match(r"\d{4}", d.get("Year", ""))
             if not year or abs(int(year[0]) - t["year"]) > 2 or d.get("Type") != t["type"]:
                 why = f"got {d.get('Title')} ({d.get('Year')}, {d.get('Type')})"
+            elif not known_id and not same_film(t["title"], d["Title"], record(d)["votes"]):
+                why = f"got {d['Title']} with {d.get('imdbVotes')} votes"
             elif d.get("Poster", "N/A") == "N/A":
                 why = "no poster"
             else:
@@ -204,6 +228,7 @@ def main():
     # picks: Gemini's raw answers. links: the picks that OMDb confirmed. lookup: title -> IMDb id, "" = skip.
     for part in ("titles", "picks", "links", "lookup", "usage"):
         lib.setdefault(part, {})
+    drop_wrong(lib)
     titles, picks, links, lookup = lib["titles"], lib["picks"], lib["links"], lib["lookup"]
     omdb = Omdb(lib["usage"])
 

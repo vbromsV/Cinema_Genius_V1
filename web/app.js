@@ -11,6 +11,23 @@ const grad = c => `linear-gradient(145deg,${c[1]},${c[0]})`;
 const typeName = t => t.type === 'series' ? 'Series' : 'Movie';
 const colorOf = t => (VIBES.find(v => v.id === t.themes[0]) || VIBES.find(v => v.seeds.includes(t.genres[0])) || VIBES[0]).colors;
 
+// ---- Posters arrive in packs of a dozen; a pack is fetched the first time one of its titles is near ----
+const packs = new Map(), urls = new Map();
+function pack(n) {
+  if (!packs.has(n)) packs.set(n, fetch(`posters/${n}.json`).then(r => { if (!r.ok) throw 0; return r.json(); }).then(list => {
+    for (const [id, data] of list) urls.set(id, URL.createObjectURL(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: 'image/webp' })));
+  }).catch(() => { setTimeout(() => packs.delete(n), 5000); }));
+  return packs.get(n);
+}
+async function show(img, item) {
+  if (!urls.has(item.id)) await pack(item.pack);
+  if (urls.has(item.id)) img.src = urls.get(item.id);
+}
+const wanted = new WeakMap();
+const near = new IntersectionObserver(list => list.forEach(e => {
+  if (e.isIntersecting) { near.unobserve(e.target); show(...wanted.get(e.target)); }
+}), { root: stage, rootMargin: '40px 120px' });
+
 // ---- Cascade: levels[active] is the big row, the one above is history, the one below a preview ----
 let levels = [], active = 0;
 const current = () => levels[active];
@@ -50,8 +67,8 @@ function card(item, level) {
     return c;
   }
   c.setAttribute('aria-label', `${item.title}, ${item.year}`);
-  const img = el('img'); img.alt = ''; img.decoding = 'async'; img.loading = 'lazy'; img.src = `posters/${item.id}.jpg`;
-  img.onerror = () => { img.remove(); c.style.background = grad(colorOf(item)); c.prepend(el('span', 'fb', item.title)); };
+  const img = el('img'); img.alt = ''; c.style.background = grad(colorOf(item));
+  if (urls.has(item.id)) show(img, item); else { wanted.set(c, [img, item]); near.observe(c); }
   const cap = el('span', 'cap'); cap.append(el('b', '', item.title), el('i', '', `${item.year} · ${typeName(item)}`));
   c.append(img, cap, el('span', 'tag', '★ ' + item.rating.toFixed(1)));
   if (level.parent?.sim && Engine.aiWhy(level.parent, item)) c.append(el('span', 'tag ai', '✦ AI'));
@@ -191,7 +208,7 @@ function describe() {
     box.append(el('h2', '', item.name), el('p', 'clamp', item.text), el('p', '', 'Swipe up or tap the card to dive in'));
   } else {
     document.documentElement.style.setProperty('--accent', colorOf(item)[1]);
-    const img = el('img'); img.alt = ''; img.src = `posters/${item.id}.jpg`; img.onerror = () => img.remove();
+    const img = el('img'); img.alt = ''; img.style.background = grad(colorOf(item)); show(img, item);
     out.push(img);
     const p = el('p', 'one'), a = el('a');
     a.href = `https://www.imdb.com/title/${item.id}/`; a.target = '_blank'; a.rel = 'noopener';

@@ -1,11 +1,16 @@
-"""Turns the library into the web version's data files: titles.json, vibes.js and the posters it uses.
+"""Turns the library into the web version's data files: titles.json, vibes.js and poster packs.
+
+A pack holds a dozen neighbouring titles' posters (WebP, base64), so a growing library stays a
+manageable number of files and the page fetches only the packs it shows.
 
 Usage: build_web.py POSTER_SOURCE_DIR OUTPUT_DIR
 """
-import html, json, os, re, shutil, sys
+import base64, html, io, json, os, re, shutil, sys
+
+from PIL import Image
 
 sys.dont_write_bytecode = True
-from build_library import CATALOG, OUT, ROOT
+from build_library import CATALOG, OUT, ROOT, drop_wrong
 
 src, out = sys.argv[1:3]
 def unescape(v):  # OMDb sends some names with HTML entities
@@ -17,18 +22,34 @@ def unescape(v):  # OMDb sends some names with HTML entities
 
 
 lib = unescape(json.load(open(OUT, encoding="utf-8")))
+drop_wrong(lib)
 have = {i: t for i, t in lib["titles"].items() if t["rating"] and os.path.exists(f"{src}/{i}.jpg")}
+vibe = lambda t: (t.get("themes") or ["~" + (t["genres"] or [""])[0]])[0]
+have = dict(sorted(have.items(), key=lambda p: (vibe(p[1]), p[1]["genres"], p[1]["year"])))
+PACK = 12
 rows = []
 for i, t in have.items():
     sim = [[x["id"], x["why"]] for x in lib["links"].get(i, []) if x["id"] in have]
     director = ", ".join(t["director"].split(", ")[:2])
     rows.append({**{k: t[k] for k in ("id", "title", "year", "type", "rating", "genres", "cast", "plot")}, "director": director,
-                 "runtime": t["runtime"], "themes": t.get("themes", []), "keywords": t.get("keywords", []), "sim": sim})
+                 "runtime": t["runtime"], "themes": t.get("themes", []), "keywords": t.get("keywords", []), "sim": sim,
+                 "pack": len(rows) // PACK})
 os.makedirs(f"{out}/posters", exist_ok=True)
+
+
+def webp(i):
+    im = Image.open(f"{src}/{i}.jpg").convert("RGB")
+    im.thumbnail((320, 640))
+    buf = io.BytesIO()
+    im.save(buf, "WEBP", quality=74, method=5)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
 with open(f"{out}/titles.json", "w", encoding="utf-8") as f:
     f.write("[\n" + ",\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n]\n")
-for i in have:
-    shutil.copy(f"{src}/{i}.jpg", f"{out}/posters/{i}.jpg")
+for n in range(0, len(rows), PACK):
+    with open(f"{out}/posters/{n // PACK}.json", "w") as f:
+        f.write("[\n" + ",\n".join(json.dumps([r["id"], webp(r["id"])]) for r in rows[n:n + PACK]) + "\n]\n")
 
 # The vibes come from the app's catalog, so both versions offer the same ones.
 kotlin = open(CATALOG, encoding="utf-8").read()
