@@ -24,7 +24,7 @@ KNOWN_IDS = {
     "Agatha Christie's Poirot": "tt0094525", "Snatch": "tt0208092", "The Witch": "tt4263482",
     "Schindler's List": "tt0108052", "Hidden Figures": "tt4846340", "1917": "tt8579674",
 }
-MODELS = ["gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+MODELS = ["gemini-3.5-flash"]  # tried first; other flash models the key offers follow
 
 
 def seeds():
@@ -117,6 +117,19 @@ def record(d):
 class Gemini:
     def __init__(self):
         self.models = list(MODELS)
+        try:
+            req = urllib.request.Request("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
+                                         headers={"x-goog-api-key": GEMINI_KEY})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                offered = json.load(r).get("models", [])
+            names = [m["name"].removeprefix("models/") for m in offered
+                     if "generateContent" in m.get("supportedGenerationMethods", [])]
+            # Text flash models only: each has its own free daily quota.
+            flash = [n for n in names if re.fullmatch(r"gemini-[\d.]+-flash(-lite)?(-preview)?", n)]
+            self.models += [n for n in sorted(flash, reverse=True) if n not in self.models]
+        except Exception as e:
+            print("Could not list Gemini models:", type(e).__name__)
+        print("Gemini models:", self.models)
 
     def similar(self, batch):
         listing = "\n".join(f"{t['id']}: {t['title']} ({t['year']}, {t['type']}; {', '.join(t['genres'])})" for t in batch)
