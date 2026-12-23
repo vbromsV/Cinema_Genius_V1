@@ -1,0 +1,51 @@
+name: Film library
+
+# Collects titles (OMDb) and similarities (Gemini) for the web version.
+on:
+  push:
+    paths:
+      - 'tools/library/**'
+      - '.github/workflows/library.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: film-library
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Collect titles, similarities and posters
+        env:
+          OMDB_API_KEY: ${{ secrets.OMDB_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          POSTER_DIR: ${{ runner.temp }}/posters
+          PYTHONUNBUFFERED: 1
+        run: python3 tools/library/build_library.py
+
+      - name: Save the library
+        if: always()
+        run: |
+          [ -f data/library.json ] || exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/library.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Update film library"
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
+
+      # A draft release is visible only to people with write access; it is deleted after pickup.
+      - name: Hand over posters
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tar -cf posters.tar -C "$RUNNER_TEMP" posters
+          gh release delete library-posters --yes || true
+          gh release create library-posters posters.tar --draft --title "Temporary posters" --notes "Temporary hand-over file." --target "$GITHUB_SHA"
