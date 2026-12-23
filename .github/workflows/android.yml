@@ -2,6 +2,11 @@ name: Android build
 
 on:
   push:
+    # Library data is for the web version; it must not trigger a new app release.
+    paths-ignore:
+      - 'tools/library/**'
+      - 'data/**'
+      - '.github/workflows/library.yml'
   pull_request:
   workflow_dispatch:
 
