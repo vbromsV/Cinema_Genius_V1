@@ -271,7 +271,8 @@ def main():
     ai = Gemini() if GEMINI_KEY else None
     if not ai:
         print("GEMINI_API_KEY is missing: skipped the similarity map")
-    while ai:
+    deadline = time.time() + 75 * 60  # leaves time to save and fetch posters
+    while ai and time.time() < deadline:
         todo = sorted((t for t in titles.values() if t["id"] not in picks), key=lambda t: "themes" not in t)[:BATCH]
         if not todo:
             break
